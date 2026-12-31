@@ -333,6 +333,7 @@ async fn peer_conn_noise_handshake_advertises_liveness_echo() {
                 network_name: "net".to_owned(),
                 network_secret: Some("secret".to_owned()),
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             })
             .with_secure_mode(secure_mode_config(peer_key)),
         )
@@ -377,11 +378,13 @@ async fn peer_conn_handshake_matches_plaintext_secret_identity() {
         network_name: "net".to_string(),
         network_secret: Some("secret".to_string()),
         network_secret_digest: None,
+        peer_secrets: Default::default(),
     }));
     let server_ctx = Arc::new(NoopPeerContext::new(NetworkIdentity {
         network_name: "net".to_string(),
         network_secret: Some("secret".to_string()),
         network_secret_digest: None,
+        peer_secrets: Default::default(),
     }));
 
     let mut client = PeerConn::new(1, client_ctx, client_tunnel, peer_session_store.clone());

@@ -2071,6 +2071,7 @@ mod tests {
             network_name: "foreign".to_owned(),
             network_secret: Some("secret".to_owned()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         };
         let mut defaults = Flags::default();
         defaults.mtu = 1400;

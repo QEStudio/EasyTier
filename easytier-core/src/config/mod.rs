@@ -213,6 +213,11 @@ pub struct NetworkIdentity {
     pub network_name: String,
     pub network_secret: Option<String>,
     pub network_secret_digest: Option<NetworkSecretDigest>,
+    /// DMP fork (device mode): per-device secrets keyed by virtual IPv4 host
+    /// address. When non-empty on a hub, a client is admitted only if it
+    /// proves knowledge of the secret registered for its claimed IPv4.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub peer_secrets: std::collections::HashMap<String, String>,
 }
 
 impl NetworkIdentity {
@@ -221,6 +226,7 @@ impl NetworkIdentity {
             network_secret_digest: Some(network_secret_digest(&network_name, &network_secret)),
             network_name,
             network_secret: Some(network_secret),
+            peer_secrets: Default::default(),
         }
     }
 
@@ -229,6 +235,7 @@ impl NetworkIdentity {
             network_name,
             network_secret: None,
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         }
     }
 
@@ -691,11 +698,13 @@ mod tests {
             network_name: "net".to_string(),
             network_secret: Some("secret".to_string()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         };
         let remote = NetworkIdentity {
             network_name: "net".to_string(),
             network_secret: None,
             network_secret_digest: Some(digest("net", "secret")),
+            peer_secrets: Default::default(),
         };
 
         assert_eq!(local, remote);
@@ -707,11 +716,13 @@ mod tests {
             network_name: "net".to_string(),
             network_secret: Some("secret".to_string()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         };
         let remote = NetworkIdentity {
             network_name: "net".to_string(),
             network_secret: None,
             network_secret_digest: Some(digest("net", "other")),
+            peer_secrets: Default::default(),
         };
 
         assert_ne!(local, remote);
@@ -723,11 +734,13 @@ mod tests {
             network_name: "net".to_string(),
             network_secret: Some("secret".to_string()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         };
         let remote = NetworkIdentity {
             network_name: "net".to_string(),
             network_secret: None,
             network_secret_digest: Some(digest("net", "secret")),
+            peer_secrets: Default::default(),
         };
         let mut local_hasher = DefaultHasher::new();
         let mut remote_hasher = DefaultHasher::new();
@@ -744,6 +757,7 @@ mod tests {
             network_name: "net".to_string(),
             network_secret: Some("secret".to_string()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         };
 
         assert_eq!(identity.secret_digest(), Some(digest("net", "secret")));

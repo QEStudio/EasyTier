@@ -223,6 +223,9 @@ pub struct NetworkIdentity {
     pub network_secret: Option<String>,
     #[serde(skip)]
     pub network_secret_digest: Option<NetworkSecretDigest>,
+    /// DMP fork (device mode): map of virtual IPv4 host address -> device secret.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub peer_secrets: std::collections::HashMap<String, String>,
 }
 
 impl From<super::NetworkIdentity> for NetworkIdentity {
@@ -231,6 +234,7 @@ impl From<super::NetworkIdentity> for NetworkIdentity {
             network_name: value.network_name,
             network_secret: value.network_secret,
             network_secret_digest: value.network_secret_digest,
+            peer_secrets: value.peer_secrets,
         }
     }
 }
@@ -241,6 +245,7 @@ impl From<&NetworkIdentity> for super::NetworkIdentity {
             network_name: value.network_name.clone(),
             network_secret: value.network_secret.clone(),
             network_secret_digest: value.network_secret_digest,
+            peer_secrets: value.peer_secrets.clone(),
         }
     }
 }
@@ -251,6 +256,7 @@ impl From<NetworkIdentity> for super::NetworkIdentity {
             network_name: value.network_name,
             network_secret: value.network_secret,
             network_secret_digest: value.network_secret_digest,
+            peer_secrets: value.peer_secrets,
         }
     }
 }
@@ -663,14 +669,17 @@ impl TomlConfig {
                 .as_deref()
                 .is_none_or(|s| s.is_empty());
 
-        if is_credential {
-            config.set_network_identity(NetworkIdentity::new_credential(old_ns.network_name));
+        let mut identity = if is_credential {
+            NetworkIdentity::new_credential(old_ns.network_name)
         } else {
-            config.set_network_identity(NetworkIdentity::new(
+            NetworkIdentity::new(
                 old_ns.network_name,
                 old_ns.network_secret.unwrap_or_default(),
-            ));
-        }
+            )
+        };
+        // DMP fork: preserve the per-device secret roster across the rebuild.
+        identity.peer_secrets = old_ns.peer_secrets;
+        config.set_network_identity(identity);
 
         super::validate_derp_config(&config)?;
         Ok(config)

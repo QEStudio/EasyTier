@@ -408,6 +408,33 @@ pub(crate) async fn add_new_peer_conn(
         local_identity == &peer_identity
     };
 
+    // DMP fork (device mode): when this hub carries a per-device secret
+    // roster, only peers presenting a registered device digest (and having
+    // passed the handshake proof with that device secret) are admitted.
+    // Revoking a device = removing its roster entry; other devices are
+    // unaffected. The shared-secret identity above intentionally does not
+    // admit anyone in device mode.
+    let identity_ok = if peer_conn.peer_context().device_mode_enabled() {
+        let presented: &[u8] = peer_identity
+            .network_secret_digest
+            .as_ref()
+            .map(|d| &d[..])
+            .unwrap_or(&[]);
+        peer_conn
+            .peer_context()
+            .device_digest_matches(&peer_identity.network_name, presented)
+    } else if local_identity.network_name == peer_identity.network_name
+        && peer_conn.device_proof_present()
+    {
+        // DMP fork (client side): a device-mode hub authenticated us with our
+        // own device secret during Noise (proof verified via our configured
+        // secret). Accept the hub connection even though its presented
+        // digest is not ours.
+        true
+    } else {
+        identity_ok
+    };
+
     if !identity_ok {
         return Err(Error::SecretKeyError(
             "network identity not match".to_string(),
@@ -3830,6 +3857,7 @@ mod tests {
                 network_name: "test".to_string(),
                 network_secret: None,
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             }
         }
 
@@ -3931,6 +3959,7 @@ mod tests {
                 network_name: network_name.to_owned(),
                 network_secret: Some("secret".to_owned()),
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             },
             stun_info: StunInfo::default(),
             feature_flags: PeerFeatureFlag::default(),

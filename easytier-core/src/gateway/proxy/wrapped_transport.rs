@@ -768,6 +768,7 @@ mod tests {
                         network_name: "wrapped-transport-test".to_owned(),
                         network_secret: Some("secret".to_owned()),
                         network_secret_digest: None,
+                        peer_secrets: Default::default(),
                     },
                     stun_info: Default::default(),
                     feature_flags: Default::default(),

@@ -36,7 +36,10 @@ use super::{
 };
 use crate::peers::{
     PacketRecvChan, PeerConnectionOrigin, PeerPacketIngress,
-    context::{ArcPeerContext, NetworkIdentity, NetworkSecretDigest, TrustedKeySource},
+    context::{
+        ArcPeerContext, NetworkIdentity, NetworkSecretDigest, TrustedKeySource,
+        secret_proof_from_secret,
+    },
     send_peer_packet_to_chan,
     traffic_metrics::data_packet_payload_len,
 };
@@ -176,9 +179,17 @@ struct NoiseHandshakeResult {
     remote_network_name: String,
 
     secret_digest: NetworkSecretDigest,
+    /// DMP fork: when the remote side authenticated with a per-device secret,
+    /// the digest it actually presented (used for the compatible handshake
+    /// response instead of the local identity digest).
+    presented_secret_digest: Option<NetworkSecretDigest>,
 
     remote_secret_proof: Option<SecretProof>,
     remote_features: Vec<String>,
+    /// DMP fork: the virtual IPv4 the remote peer claimed in msg1 (responder
+    /// side only), used to look up its registered device secret when
+    /// re-verifying the remote proof after the handshake.
+    peer_ipv4_hint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -839,6 +850,7 @@ impl PeerConn {
         has_network_secret: bool,
         is_initiator: bool,
         remote_network_name: &str,
+        device_secret: Option<&str>,
     ) -> Result<SecureAuthLevel, Error> {
         // 1. Verify proof
         if pinned_pubkey.is_some_and(|pinned| pinned != remote_pubkey) {
@@ -848,6 +860,28 @@ impl PeerConn {
         }
         if let Some(proof) = proof
             && let Some(mac) = self.context.secret_proof(handshake_hash)
+            && mac.verify_slice(proof).is_ok()
+        {
+            return Ok(SecureAuthLevel::NetworkSecretConfirmed);
+        }
+
+        // 1b. DMP fork (device mode, initiator side): the responder proved
+        // with OUR per-device secret, which on a client is its configured
+        // network_secret. Accept that as equivalent authentication.
+        if is_initiator
+            && let Some(proof) = proof
+            && let Some(secret) = self.context.network_identity().network_secret.as_deref()
+            && let Some(mac) = secret_proof_from_secret(secret, handshake_hash)
+            && mac.verify_slice(proof).is_ok()
+        {
+            return Ok(SecureAuthLevel::NetworkSecretConfirmed);
+        }
+
+        // 1c. DMP fork (device mode): proof with the per-device secret
+        // registered for the client's claimed IPv4.
+        if let Some(secret) = device_secret
+            && let Some(proof) = proof
+            && let Some(mac) = secret_proof_from_secret(secret, handshake_hash)
             && mac.verify_slice(proof).is_ok()
         {
             return Ok(SecureAuthLevel::NetworkSecretConfirmed);
@@ -950,6 +984,7 @@ impl PeerConn {
         let a_conn_id = uuid::Uuid::new_v4();
         let mut features = self.local_features();
         features.push(ROOT_FEATURE.to_owned());
+        let hint = self.context.ipv4().map(|v4| v4.address().to_string());
         let msg1_pb = PeerConnNoiseMsg1Pb {
             version: VERSION,
             a_network_name: network.network_name.clone(),
@@ -958,6 +993,9 @@ impl PeerConn {
             client_encryption_algorithm: self.my_encrypt_algo.clone(),
             features,
             client_static_pubkey: Some(local_static_pubkey.clone()),
+            // DMP fork: claim our virtual IPv4 so a device-mode hub can pick
+            // our per-device secret for the proof exchange.
+            a_ipv4_hint: hint,
         };
 
         let mut hs = builder
@@ -1019,9 +1057,23 @@ impl PeerConn {
         }
 
         let handshake_hash_for_proof = hs.get_handshake_hash().to_vec();
-        let secret_proof_32 = self
-            .context
-            .secret_proof(&handshake_hash_for_proof)
+        // DMP fork (device mode): this client proves with its own configured
+        // per-device secret (stored as network_secret). The context's
+        // secret_proof already does that, but resolve explicitly for clarity
+        // and to cover contexts whose roster lookup would otherwise miss.
+        let own_ipv4 = self.context.ipv4().map(|v4| v4.address().to_string());
+        let own_device_secret = own_ipv4
+            .as_deref()
+            .and_then(|ip| self.context.device_secret_for(ip))
+            .or_else(|| {
+                // Clients normally carry no roster; their network_secret IS
+                // the device secret issued for their virtual IP.
+                network.network_secret.clone()
+            });
+        let secret_proof_32 = own_device_secret
+            .as_deref()
+            .and_then(|s| secret_proof_from_secret(s, &handshake_hash_for_proof))
+            .or_else(|| self.context.secret_proof(&handshake_hash_for_proof))
             .map(|mac| mac.finalize().into_bytes().to_vec());
 
         let remote_static_key = Self::remote_key(&hs)?;
@@ -1038,6 +1090,9 @@ impl PeerConn {
                 network.network_secret.is_some(),
                 true, // is_initiator
                 &remote_network_name,
+                // DMP fork: initiator verifies the hub's proof via its own
+                // configured device secret (handled in verify_remote_auth 1b).
+                None,
             )?
         };
         let peer_identity_type = self.classify_remote_identity(
@@ -1063,6 +1118,12 @@ impl PeerConn {
         // expect exactly 32 bytes can read it.
         let secret_digest =
             Self::noise_secret_digest_from_msg3(&self.context.secret_digest(&network))?;
+        // DMP fork: present our own device digest in device mode too. The
+        // guard is whether the peer authenticated us as NetworkSecretConfirmed
+        // with proof (device proof), not whether our empty local roster exists.
+        let presented_secret_digest = (msg2_pb.secret_proof_32.is_some()
+            && msg2_pb.role_hint == 1)
+            .then_some(secret_digest);
         // A shared node admits nodes of our network by the digest alone. A credential
         // peer must not learn it, and doesn't need it to recognize us.
         let sent_secret_digest = if peer_identity_type == PeerIdentityType::Credential {
@@ -1125,11 +1186,13 @@ impl PeerConn {
             remote_network_name,
             // we have authorized the peer with noise handshake, so just set secret digest same as us even remote is a shared node.
             secret_digest,
+            presented_secret_digest,
             remote_secret_proof: msg2_pb.secret_proof_32.map(|proof| SecretProof {
                 challenge: server_handshake_hash,
                 proof,
             }),
             remote_features: msg2_pb.features,
+            peer_ipv4_hint: None,
         })
     }
 
@@ -1224,6 +1287,12 @@ impl PeerConn {
         )?;
         let remote_network_name = msg1_pb.a_network_name.clone();
         let declared = declared_key(&msg1_pb)?;
+        // DMP fork (device mode): select the per-device secret for the
+        // client's claimed IPv4 hint, if a roster is configured.
+        let device_secret = msg1_pb
+            .a_ipv4_hint
+            .as_deref()
+            .and_then(|ip| self.context.device_secret_for(ip));
         self.record_control_rx(&remote_network_name, first_msg1_len);
 
         // this may update my peer id
@@ -1249,8 +1318,12 @@ impl PeerConn {
         let (role_hint, secret_proof_32) = if name_matches {
             (
                 1,
-                self.context
-                    .secret_proof(hs.get_handshake_hash())
+                // DMP fork: in device mode, prove with the client's device
+                // secret so the client can verify us with the same secret.
+                device_secret
+                    .as_deref()
+                    .and_then(|s| secret_proof_from_secret(s, hs.get_handshake_hash()))
+                    .or_else(|| self.context.secret_proof(hs.get_handshake_hash()))
                     .map(|m| m.finalize().into_bytes().to_vec()),
             )
         } else {
@@ -1371,6 +1444,7 @@ impl PeerConn {
                 self.context.network_identity().network_secret.is_some(),
                 false, // is_initiator
                 &remote_network_name,
+                device_secret.as_deref(),
             )?
         } else {
             SecureAuthLevel::EncryptedUnauthenticated
@@ -1393,11 +1467,13 @@ impl PeerConn {
             peer_identity_type,
             remote_network_name,
             secret_digest,
+            presented_secret_digest: None,
             remote_secret_proof: msg3_pb.secret_proof_32.as_ref().map(|p| SecretProof {
                 challenge: handshake_hash_for_proof,
                 proof: p.clone(),
             }),
             remote_features: msg1_pb.features,
+            peer_ipv4_hint: msg1_pb.a_ipv4_hint.clone(),
         })
     }
 
@@ -1492,7 +1568,7 @@ impl PeerConn {
             let local = *network == self.context.network_name();
             if local && noise.secure_auth_level == SecureAuthLevel::NetworkSecretConfirmed {
                 anyhow::ensure!(
-                    self.matches_local_secret_proof(),
+                    self.matches_local_secret_proof() || self.matches_device_secret_proof(),
                     "network authorization changed"
                 );
                 return Ok(self.admin_auth());
@@ -1553,7 +1629,10 @@ impl PeerConn {
             network_name: noise.remote_network_name.clone(),
 
             features: noise.remote_features.clone(),
-            network_secret_digest: noise.secret_digest.to_vec(),
+            network_secret_digest: noise
+                .presented_secret_digest
+                .unwrap_or(noise.secret_digest)
+                .to_vec(),
         }
     }
 
@@ -1872,12 +1951,17 @@ impl PeerConn {
         self.info.as_ref().unwrap().my_peer_id
     }
 
+    pub(crate) fn peer_context(&self) -> &ArcPeerContext {
+        &self.context
+    }
+
     pub fn get_network_identity(&self) -> NetworkIdentity {
         let info = self.info.as_ref().unwrap();
         let mut ret = NetworkIdentity {
             network_name: info.network_name.clone(),
             network_secret: None,
             network_secret_digest: Some([0u8; 32]),
+            peer_secrets: Default::default(),
         };
         ret.network_secret_digest
             .as_mut()
@@ -1893,22 +1977,110 @@ impl PeerConn {
             .is_none_or(|digest| digest.iter().all(|byte| *byte == 0))
     }
 
-    fn matches_local_secret_proof(&self) -> bool {
-        let Some(secret_proof) = self
-            .noise_handshake_result
-            .as_ref()
-            .and_then(|noise| noise.remote_secret_proof.as_ref())
-        else {
+
+    pub(crate) fn matches_device_secret_proof(&self) -> bool {
+        let Some(noise) = self.noise_handshake_result.as_ref() else {
             return false;
         };
-
-        self.context
-            .secret_proof(&secret_proof.challenge)
+        let Some(secret_proof) = noise.remote_secret_proof.as_ref() else {
+            return false;
+        };
+        // DMP fork (responder/hub side): verify with the device secret
+        // registered for the IPv4 the peer claimed in msg1.
+        if let Some(hint) = noise.peer_ipv4_hint.as_deref()
+            && let Some(secret) = self.context.device_secret_for(hint)
+            && secret_proof_from_secret(&secret, &secret_proof.challenge)
+                .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+        {
+            return true;
+        }
+        if self.context.secret_proof(&secret_proof.challenge)
+            .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+        {
+            return true;
+        }
+        // Client side: our configured network_secret is our device secret.
+        // Hub proved with that same secret in msg2, so this verifies.
+        let identity = self.context.network_identity();
+        if let Some(secret) = identity.network_secret.as_deref() {
+            if secret_proof_from_secret(secret, &secret_proof.challenge)
+                .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+            {
+                return true;
+            }
+        }
+        let Some(ipv4) = self.context.ipv4().map(|v4| v4.address().to_string()) else {
+            return false;
+        };
+        let Some(secret) = self.context.device_secret_for(&ipv4) else {
+            return false;
+        };
+        secret_proof_from_secret(&secret, &secret_proof.challenge)
             .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
     }
 
+    fn remote_proof_challenge(&self) -> Option<&[u8]> {
+        self.noise_handshake_result
+            .as_ref()
+            .and_then(|noise| noise.remote_secret_proof.as_ref())
+            .map(|p| p.challenge.as_slice())
+    }
+
+    fn matches_local_secret_proof(&self) -> bool {
+        let Some(noise) = self.noise_handshake_result.as_ref() else {
+            return false;
+        };
+        let Some(secret_proof) = noise.remote_secret_proof.as_ref() else {
+            return false;
+        };
+        // DMP fork (responder/hub side): the peer proved with its registered
+        // device secret, selected by its claimed IPv4 hint.
+        if let Some(hint) = noise.peer_ipv4_hint.as_deref()
+            && let Some(secret) = self.context.device_secret_for(hint)
+            && secret_proof_from_secret(&secret, &secret_proof.challenge)
+                .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+        {
+            return true;
+        }
+
+        if self
+            .context
+            .secret_proof(&secret_proof.challenge)
+            .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+        {
+            return true;
+        }
+
+        // DMP fork (device mode): the responder proved with the per-device
+        // secret we negotiated with; verify against whatever device secret
+        // this (client-side) context can resolve, if any.
+        let identity = self.context.network_identity();
+        if let Some(secret) = identity.network_secret.as_deref() {
+            if secret_proof_from_secret(secret, &secret_proof.challenge)
+                .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+            {
+                return true;
+            }
+        }
+        let Some(ipv4) = self.context.ipv4().map(|v4| v4.address().to_string()) else {
+            return false;
+        };
+        let Some(secret) = self.context.device_secret_for(&ipv4) else {
+            return false;
+        };
+        secret_proof_from_secret(&secret, &secret_proof.challenge)
+            .is_some_and(|mac| mac.verify_slice(&secret_proof.proof).is_ok())
+    }
+
+    pub(crate) fn device_proof_present(&self) -> bool {
+        self.noise_handshake_result
+            .as_ref()
+            .is_some_and(|noise| noise.remote_secret_proof.is_some())
+            && self.matches_device_secret_proof()
+    }
+
     pub fn matches_local_network_secret(&self) -> bool {
-        if self.matches_local_secret_proof() {
+        if self.matches_local_secret_proof() || self.matches_device_secret_proof() {
             return true;
         }
 

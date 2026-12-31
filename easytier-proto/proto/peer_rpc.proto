@@ -359,6 +359,9 @@ message PeerConnNoiseMsg1Pb {
   string client_encryption_algorithm = 5;
   repeated string features = 6;
   optional bytes client_static_pubkey = 7;
+  // DMP fork: client-claimed virtual IPv4 (host address, no prefix).
+  // The hub uses it to select the per-device secret for the msg2/msg3 proof.
+  optional string a_ipv4_hint = 8;
 }
 
 message PeerConnNoiseMsg2Pb {

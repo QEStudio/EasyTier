@@ -1042,6 +1042,7 @@ mod tests {
                 network_name: "test".to_owned(),
                 network_secret: Some("secret".to_owned()),
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             },
             secure_mode: SecureModeConfig {
                 enabled: true,

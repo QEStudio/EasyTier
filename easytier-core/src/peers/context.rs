@@ -717,6 +717,24 @@ pub(crate) trait PeerContext: Send + Sync {
         None
     }
 
+    /// DMP fork (device mode): secret registered for a virtual IPv4 host
+    /// address, if this node runs a per-device secret roster.
+    fn device_secret_for(&self, _ipv4: &str) -> Option<String> {
+        None
+    }
+
+    /// DMP fork (device mode): true if this node runs a per-device secret
+    /// roster and `presented_digest` is the digest of one registered device
+    /// secret for `network_name`.
+    fn device_digest_matches(&self, _network_name: &str, _presented_digest: &[u8]) -> bool {
+        false
+    }
+
+    /// DMP fork (device mode): whether a per-device secret roster is active.
+    fn device_mode_enabled(&self) -> bool {
+        false
+    }
+
     fn secret_digest(&self, network_identity: &NetworkIdentity) -> Vec<u8> {
         network_identity
             .secret_digest()
@@ -976,6 +994,40 @@ impl PeerContext for CorePeerContext {
         let snapshot = self.snapshot();
         let secret = snapshot.runtime.network_identity.network_secret.as_ref()?;
         secret_proof_from_secret(secret, challenge)
+    }
+
+    fn device_secret_for(&self, ipv4: &str) -> Option<String> {
+        self.snapshot()
+            .runtime
+            .network_identity
+            .peer_secrets
+            .get(ipv4)
+            .cloned()
+    }
+
+    fn device_mode_enabled(&self) -> bool {
+        !self.snapshot().runtime.network_identity.peer_secrets.is_empty()
+    }
+
+    fn device_digest_matches(&self, network_name: &str, presented_digest: &[u8]) -> bool {
+        let snapshot = self.snapshot();
+        let identity = &snapshot.runtime.network_identity;
+        if identity.peer_secrets.is_empty() || identity.network_name != network_name {
+            return false;
+        }
+        identity.peer_secrets.values().any(|secret| {
+            let candidate: Vec<u8> = if snapshot.hmac_secret_digest {
+                secret_proof_from_secret(secret, b"digest")
+                    .map(|mac| mac.finalize().into_bytes().to_vec())
+                    .unwrap_or_default()
+            } else {
+                NetworkIdentity::new(network_name.to_owned(), secret.clone())
+                    .secret_digest()
+                    .map(|d| d.to_vec())
+                    .unwrap_or_default()
+            };
+            candidate == presented_digest
+        })
     }
 
     fn secret_digest(&self, network_identity: &NetworkIdentity) -> Vec<u8> {
@@ -1560,6 +1612,7 @@ pub(crate) mod tests {
             network_name: "net".to_string(),
             network_secret: Some("secret".to_string()),
             network_secret_digest: None,
+            peer_secrets: Default::default(),
         });
 
         let proof = context
@@ -1587,6 +1640,7 @@ pub(crate) mod tests {
                 network_name: "net".to_string(),
                 network_secret: Some("secret".to_string()),
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             }
         }
 
@@ -1662,6 +1716,7 @@ pub(crate) mod tests {
                 network_name: "config-net".to_owned(),
                 network_secret: Some("secret".to_owned()),
                 network_secret_digest: None,
+                peer_secrets: Default::default(),
             },
             stun_info: StunInfo::default(),
             feature_flags: PeerFeatureFlag::default(),

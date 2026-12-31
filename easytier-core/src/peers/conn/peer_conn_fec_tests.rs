@@ -97,6 +97,7 @@ fn context(peer_key: u8, flags: Flags, noise: bool) -> Arc<NoopPeerContext> {
         network_name: "fec-test".to_owned(),
         network_secret: Some("secret".to_owned()),
         network_secret_digest: None,
+        peer_secrets: Default::default(),
     })
     .with_flags(flags);
     if noise {

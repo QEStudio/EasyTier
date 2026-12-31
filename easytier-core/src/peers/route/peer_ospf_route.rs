@@ -2899,6 +2899,7 @@ impl PeerRouteServiceImpl {
             let network_identity = CoreNetworkIdentity {
                 network_name: key.network_name.clone(),
                 network_secret: None,
+                peer_secrets: Default::default(),
                 network_secret_digest: Some(
                     entry
                         .network_secret_digest
