@@ -414,7 +414,9 @@ pub(crate) async fn add_new_peer_conn(
     // Revoking a device = removing its roster entry; other devices are
     // unaffected. The shared-secret identity above intentionally does not
     // admit anyone in device mode.
-    let identity_ok = if peer_conn.peer_context().device_mode_enabled() {
+    let identity_ok = if peer_conn.is_secure_mode_enabled()
+        && peer_conn.peer_context().device_mode_enabled()
+    {
         let presented: &[u8] = peer_identity
             .network_secret_digest
             .as_ref()
