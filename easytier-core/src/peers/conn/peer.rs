@@ -236,6 +236,13 @@ impl Peer {
             *binding = Some(conn_pubkey);
         }
 
+        // DMP fork (device mode): one virtual IP, one tunnel. The enforcement
+        // itself lives in PeerMap::enforce_single_tunnel_per_device, which
+        // runs after admission (see add_new_peer_conn) because two clients
+        // sharing one device config get different Noise keys and hence
+        // different ephemeral peer_ids - the collision is only visible
+        // across the whole peer map, keyed by the claimed IPv4 hint.
+
         conn.start_recv_loop(self.packet_recv_chan.clone()).await;
         conn.start_pingpong();
         self.conns.insert(conn.get_conn_id(), Arc::new(conn));
@@ -355,6 +362,14 @@ impl Peer {
         }
         let _ = self.close_event_sender.send(*conn_id).await;
         Ok(())
+    }
+
+    /// DMP fork (device mode): whether conn `conn_id` claimed virtual IPv4
+    /// `hint` in its Noise msg1 (hub-side single-tunnel enforcement).
+    pub fn peer_ipv4_hint_matches(&self, conn_id: &PeerConnId, hint: &str) -> bool {
+        self.conns.get(conn_id).is_some_and(|conn| {
+            conn.peer_ipv4_hint().as_deref() == Some(hint) && !conn.is_closed()
+        })
     }
 
     pub async fn list_peer_conns(&self) -> Vec<PeerConnInfo> {

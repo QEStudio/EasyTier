@@ -578,6 +578,15 @@ impl PeerConn {
         )
     }
 
+    /// DMP fork (device mode): the virtual IPv4 this conn claimed in its
+    /// Noise msg1 (responder side), used for single-tunnel-per-device
+    /// enforcement on the hub.
+    pub fn peer_ipv4_hint(&self) -> Option<String> {
+        self.noise_handshake_result
+            .as_ref()
+            .and_then(|noise| noise.peer_ipv4_hint.clone())
+    }
+
     fn max_ping_interval(&self) -> Duration {
         match self.origin {
             // TCP hole-punched connections need frequent traffic to stay alive.

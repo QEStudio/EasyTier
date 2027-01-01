@@ -77,11 +77,65 @@ impl PeerMap {
         let _ = self.maintain_alive_client_urls(&peer_conn);
         let peer_id = peer_conn.get_peer_id();
         let peer = self.begin_admission(peer_id);
+        let keep_conn_id = peer_conn.get_conn_id();
+        let keep_hint = peer_conn.peer_ipv4_hint();
         peer.add_peer_conn(peer_conn).await?;
         if !peer.announced.swap(true, Ordering::AcqRel) {
             self.context.issue_event(PeerEvent::PeerAdded(peer_id));
         }
+        // DMP fork (device mode): after admission, kick older listener conns
+        // that claim the same virtual IPv4 as the new conn (see the hook in
+        // Peer::add_peer_conn for the rationale).
+        self.enforce_single_tunnel_per_device(peer_id, keep_conn_id, keep_hint.as_deref())
+            .await;
         Ok(())
+    }
+
+    /// DMP fork (device mode): close every other listener conn (across all
+    /// peer_ids) whose claimed virtual IPv4 equals `hint`; the newest
+    /// admitted device tunnel wins, older ones get their sessions retired
+    /// and clients observe the closure and retry.
+    async fn enforce_single_tunnel_per_device(
+        &self,
+        keep_peer_id: PeerId,
+        keep_conn_id: PeerConnId,
+        hint: Option<&str>,
+    ) {
+        if !self.context.device_mode_enabled() {
+            return;
+        }
+        let Some(hint) = hint else {
+            return;
+        };
+        for item in self.peer_map.iter() {
+            let other_peer_id = *item.key();
+            let other_peer = item.value().clone();
+            for info in other_peer.list_peer_conns().await {
+                if other_peer_id == keep_peer_id && info.conn_id == keep_conn_id.to_string() {
+                    continue;
+                }
+                if info.is_closed {
+                    continue;
+                }
+                // Listener-accepted conns carry the remote peer as the
+                // non-client side; hole-punched/direct conns are symmetric
+                // anyway and are retired by session invalidation.
+                if info.is_client {
+                    continue;
+                }
+                if let Ok(cid) = info.conn_id.parse::<PeerConnId>() {
+                    if other_peer.peer_ipv4_hint_matches(&cid, hint) {
+                        tracing::info!(
+                            peer_id = other_peer_id,
+                            conn_id = info.conn_id,
+                            hint,
+                            "DMP device-mode kicking duplicate tunnel"
+                        );
+                        let _ = other_peer.close_peer_conn(&cid).await;
+                    }
+                }
+            }
+        }
     }
 
     fn begin_admission(&self, peer_id: PeerId) -> impl std::ops::Deref<Target = Arc<Peer>> + '_ {
