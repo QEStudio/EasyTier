@@ -21,7 +21,7 @@
 > - 单隧道强制：同一设备的新连接会踢掉旧连接；
 > - **与原版 EasyTier 协议不互通**：原版客户端连不上本 fork 的 Hub，本 fork 的客户端也不要连原版节点。
 >
-> 配套组件：[dst-management-platform-api](https://github.com/QEStudio/dst-management-platform-api)（定制版 DMP 面板，启动时拉起本 fork 的 `easytier-core` 作 Hub）、[QEStudio/easyE](https://github.com/QEStudio/easyE) 与 [qingzhenzi/v2rayE](https://github.com/qingzhenzi/v2rayE) 客户端。
+> 配套组件：[dst-management-platform-api](https://github.com/QEStudio/dst-management-platform-api)（定制版 DMP 面板，启动时拉起本 fork 的 `easytier-core` 作 Hub）与 [QEStudio/easyE](https://github.com/QEStudio/easyE) 客户端。
 >
 > **Release 选择**：使用 **`v2.7.2-dmp.2` 及以后**的构建；`v2.7.2-dmp.1` 的 zip 不含设备模式（早期误打包），不要用于面板 Hub。
 >
