@@ -11,6 +11,22 @@
 
 [简体中文](/README_CN.md) | [English](/README.md)
 
+---
+
+## QEStudio 魔改版（DMP 设备模式）说明
+
+> **本仓库的 Release 构建产物不是原版 EasyTier。** 本 fork（分支 `main` / `dmp-device-mode`）在上游基础上增加了 DMP 面板专用设备模式：
+>
+> - 每设备独立密钥（`[secure_mode] peer_secrets` 名册）：只有在面板登记过的设备能完成握手，未登记或已吊销的设备被拒绝接入；
+> - 单隧道强制：同一设备的新连接会踢掉旧连接；
+> - **与原版 EasyTier 协议不互通**：原版客户端连不上本 fork 的 Hub，本 fork 的客户端也不要连原版节点。
+>
+> 配套组件：[dst-management-platform-api](https://github.com/QEStudio/dst-management-platform-api)（定制版 DMP 面板，启动时拉起本 fork 的 `easytier-core` 作 Hub）、[QEStudio/easyE](https://github.com/QEStudio/easyE) 与 [qingzhenzi/v2rayE](https://github.com/qingzhenzi/v2rayE) 客户端。
+>
+> **Release 选择**：使用 **`v2.7.2-dmp.2` 及以后**的构建；`v2.7.2-dmp.1` 的 zip 不含设备模式（早期误打包），不要用于面板 Hub。
+>
+> 以下为上游原有 README 内容，仅供参考；与原版不一致的行为以本说明为准。
+
 > ✨ A simple, secure, decentralized virtual private network solution powered by Rust and Tokio
 
 <p align="center">
